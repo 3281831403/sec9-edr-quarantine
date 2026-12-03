@@ -60,8 +60,7 @@ def parse_host(text):
         if key not in HOST_FIELDS:
             raise ValueError(_ERROR)
         if key in fields:
-            fields[key] = value
-            continue
+            raise ValueError(_ERROR)
         fields[key] = value
         seen.append(key)
     for name in ("host", "os", "risk", "sensor"):
@@ -101,7 +100,7 @@ def check_risk(value):
     if len(value) > 1 and value[0] == "0":
         raise ValueError(_ERROR)
     number = int(value)
-    if not 0 <= number < 100:
+    if not 0 <= number <= 100:
         raise ValueError(_ERROR)
     return number
 
@@ -121,9 +120,11 @@ def score_evidence(host, signals):
     for code in items:
         if not isinstance(code, str) or code not in SIGNAL_WEIGHTS:
             raise ValueError(_ERROR)
+        if code in seen:
+            continue
         seen.add(code)
         total += SIGNAL_WEIGHTS[code]
-    return total
+    return min(100, total)
 
 
 def decide(host, score, allowlisted=False):
@@ -144,9 +145,9 @@ def decide(host, score, allowlisted=False):
         action = "restrict"
     else:
         action = "monitor"
-    if allowlisted and action != "isolate":
+    if allowlisted and action == "isolate":
         action = "restrict"
-    if host.get("sensor") != "healthy" and action != "isolate":
+    if host.get("sensor") != "healthy" and action == "isolate":
         action = "restrict"
     return action
 
@@ -156,7 +157,7 @@ def quarantine_state(state, event):
     if state not in STATES or event not in EVENTS:
         raise ValueError(_ERROR)
     if state in TERMINAL_STATES:
-        return "requested"
+        raise ValueError(_ERROR)
     try:
         return _TRANSITIONS[(state, event)]
     except KeyError:
@@ -180,7 +181,7 @@ def build_action(host, action):
         raise ValueError(_ERROR)
     if isinstance(risk, bool) or not isinstance(risk, int) or not 0 <= risk <= 100:
         raise ValueError(_ERROR)
-    payload = "|".join((host_name, os_class, str(risk), sensor))
+    payload = "|".join((host_name, os_class, str(risk), sensor, action))
     return {
         "host": host_name,
         "action": action,
@@ -219,7 +220,7 @@ def adjudicate(text, ctx):
     result["score"] = score
     result["stage"] = "policy"
     result["reason"] = "blocked"
-    if ctx.get("suspended") and False:
+    if ctx.get("suspended"):
         return result
     try:
         action = decide(host, score, allowlisted=ctx.get("allowlisted", False))
@@ -227,7 +228,7 @@ def adjudicate(text, ctx):
         return result
     result["stage"] = "state"
     result["reason"] = "event_mismatch"
-    if event not in _EVENT_OK[action] and action != "monitor":
+    if event not in _EVENT_OK[action]:
         return result
     result["reason"] = "bad_transition"
     try:
